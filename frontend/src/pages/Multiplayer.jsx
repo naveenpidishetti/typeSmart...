@@ -12,7 +12,7 @@ import { GAME_IMPLS } from '../games/impls'
 import { Card, PageHeader, ErrorNote, Spinner } from '../components/ui'
 import TypingArea from '../components/TypingArea'
 import Avatar from '../components/Avatar'
-import { DuelArena, DuelVsAI, DUEL_DURATION_SEC, DUEL_MAX_HP } from '../components/DuelArena'
+import { DuelArena, DuelVsAI, DUEL_MAX_HP } from '../components/DuelArena'
 
 const COLORS = ['#6cc5f0', '#ff9fc0', '#8fd07a', '#ffbf6b']
 const place = (n) => ['1st', '2nd', '3rd', '4th'][n - 1] || n + 'th'
@@ -81,14 +81,12 @@ function Room({ code, initialMeta, onLeave }) {
   const [state, setState] = useState(null); const [err, setErr] = useState(''); const [text, setText] = useState(''); const [count, setCount] = useState(null)
   const [results, setResults] = useState(null); const [conn, setConn] = useState('connecting'); const [copied, setCopied] = useState('')
   const [gameRun, setGameRun] = useState(0); const [gameEnded, setGameEnded] = useState(null)
-  const [duelTimeLeft, setDuelTimeLeft] = useState(DUEL_DURATION_SEC); const [duelAttackTick, setDuelAttackTick] = useState(0)
+  const [duelAttackTick, setDuelAttackTick] = useState(0)
   const ws = useRef(null); const counts = useRef({ c: 0, e: 0 }); const lastSend = useRef(0); const sendRef = useRef(() => {})
   const gameCtrl = useRef({ paused: false, ended: false }); const duelSeqRef = useRef(0)
 
   useEffect(() => {
     if (!useRealtimeMultiplayer) {
-      let duelTimerId = null
-      let duelStartTs = 0
       const sock = new WebSocket(wsUrl(`/ws/rooms/${code}?token=${encodeURIComponent(getToken() || '')}`)); ws.current = sock
       sock.onopen = () => setConn('open')
       sock.onclose = (e) => { setConn('closed'); if (e.code >= 4400) setErr(prev => prev || 'Could not join this room.') }
@@ -97,27 +95,19 @@ function Room({ code, initialMeta, onLeave }) {
         if (m.type === 'state') {
           setState(m)
           if (m.status === 'waiting') {
-            if (duelTimerId) { clearInterval(duelTimerId); duelTimerId = null }
-            setResults(null); setText(''); setCount(null); setGameEnded(null); setDuelTimeLeft(DUEL_DURATION_SEC); setDuelAttackTick(0)
+            setResults(null); setText(''); setCount(null); setGameEnded(null); setDuelAttackTick(0)
             gameCtrl.current = { paused: false, ended: false }
           }
         }
         else if (m.type === 'countdown') { setCount(m.n); sfx.click() }
         else if (m.type === 'start') {
           counts.current = { c: 0, e: 0 }; gameCtrl.current = { paused: false, ended: false }
-          duelStartTs = Date.now()
-          if (duelTimerId) clearInterval(duelTimerId)
-          if (m.mode === 'duel') {
-            setDuelTimeLeft(DUEL_DURATION_SEC)
-            duelTimerId = setInterval(() => setDuelTimeLeft(Math.max(0, DUEL_DURATION_SEC - (Date.now() - duelStartTs) / 1000)), 250)
-          }
           setGameEnded(null); setResults(null); setCount(null); setText(m.text); setGameRun(r => r + 1); sfx.big()
         }
         else if (m.type === 'duel_hit') {
           setDuelAttackTick({ seq: ++duelSeqRef.current, side: m.attacker_id === me.id ? 'me' : 'opp', damage: m.damage, word: m.word || '' })
         }
         else if (m.type === 'results') {
-          if (duelTimerId) { clearInterval(duelTimerId); duelTimerId = null }
           gameCtrl.current.ended = true
           setResults(m); const mine = m.players.find(p => p.id === me.id)
           refresh().then(d => { if (mine?.award && (mine.award.leveled_up || mine.award.new_achievements?.length)) setReward({ xp_earned: mine.xp, leveled_up: mine.award.leveled_up, new_level: mine.award.new_level, level: d.level, new_achievements: mine.award.new_achievements }) }).catch(() => {})
@@ -126,12 +116,11 @@ function Room({ code, initialMeta, onLeave }) {
       }
       sendRef.current = (o) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify(o))
       const ping = setInterval(() => sock.readyState === 1 && sock.send('{"type":"ping"}'), 20000)
-      return () => { if (duelTimerId) clearInterval(duelTimerId); clearInterval(ping); sock.onclose = null; sock.close() }
+      return () => { clearInterval(ping); sock.onclose = null; sock.close() }
     }
 
     let cancelled = false
     let channel = null
-    let duelTickId = null
     const timers = new Set()
     const playersMap = new Map()
     const race = {
@@ -145,7 +134,6 @@ function Room({ code, initialMeta, onLeave }) {
     const addTimer = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn() }, ms); timers.add(id); return id }
     const clearTimers = () => {
       timers.forEach(clearTimeout); timers.clear()
-      if (duelTickId) { clearInterval(duelTickId); duelTickId = null }
     }
 
     const syncSnapshot = () => {
@@ -278,7 +266,7 @@ function Room({ code, initialMeta, onLeave }) {
           for (const p of playersMap.values()) {
             Object.assign(p, { correct: 0, errors: 0, wpm: 0, accuracy: 100, finished: false, finishedAt: null, place: null, xp: 0, outcome: null, score: 0, hp: DUEL_MAX_HP, wordsDone: 0 })
           }
-          setDuelTimeLeft(DUEL_DURATION_SEC); setDuelAttackTick(0)
+          setDuelAttackTick(0)
           setGameEnded(null); setResults(null); setText(''); setCount(3); syncSnapshot()
         })
 
@@ -295,15 +283,6 @@ function Room({ code, initialMeta, onLeave }) {
           if (payload?.difficulty) race.difficulty = payload.difficulty
           counts.current = { c: 0, e: 0 }
           gameCtrl.current = { paused: false, ended: false }
-          if (duelTickId) clearInterval(duelTickId)
-          if (race.mode === 'duel') {
-            setDuelTimeLeft(DUEL_DURATION_SEC)
-            duelTickId = setInterval(() => {
-              const left = Math.max(0, DUEL_DURATION_SEC - (Date.now() - race.startTs) / 1000)
-              setDuelTimeLeft(left)
-              if (left <= 0 && race.hostId === me.id) finalizeRace()
-            }, 250)
-          }
           setGameEnded(null); setResults(null); setCount(null); setText(payload.text); setGameRun(r => r + 1); sfx.big(); syncSnapshot()
         })
 
@@ -425,7 +404,7 @@ function Room({ code, initialMeta, onLeave }) {
             if (!p.connected) playersMap.delete(key)
             else Object.assign(p, { correct: 0, errors: 0, wpm: 0, accuracy: 100, finished: false, finishedAt: null, place: null, xp: 0, outcome: null, score: 0, hp: DUEL_MAX_HP, wordsDone: 0 })
           }
-          setDuelTimeLeft(DUEL_DURATION_SEC); setDuelAttackTick(0)
+          setDuelAttackTick(0)
           setGameEnded(null); setResults(null); setText(''); setCount(null); syncSnapshot()
         })
 
@@ -457,7 +436,7 @@ function Room({ code, initialMeta, onLeave }) {
             addTimer(() => channel.send({ type: 'broadcast', event: 'countdown', payload: { n: 1 } }), 2000)
             addTimer(() => {
               channel.send({ type: 'broadcast', event: 'race_start', payload: { text: race.text, ...cfg } })
-              addTimer(() => finalizeRace(), race.mode === 'duel' ? DUEL_DURATION_SEC * 1000 : 180000)
+              if (race.mode !== 'duel') addTimer(() => finalizeRace(), 180000)
             }, 3000)
           } else if (o.type === 'progress' && race.status === 'playing') {
             const sec = Math.max(0.1, (Date.now() - race.startTs) / 1000)
@@ -569,7 +548,7 @@ function Room({ code, initialMeta, onLeave }) {
           <div className="flex flex-wrap items-center gap-2 text-sm text-white/50">
             <span>Room code</span>
             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-white/85">
-              {isDuelMode ? '⚔️ Duel with Opponent (5:00)' : isGameMode ? `🎮 ${game.name} · ${AI_LEVELS[roomDifficulty]?.label.replace(' AI', '') || roomDifficulty}` : '⌨️ Normal Typing Mode'}
+              {isDuelMode ? '⚔️ Duel with Opponent (100 HP)' : isGameMode ? `🎮 ${game.name} · ${AI_LEVELS[roomDifficulty]?.label.replace(' AI', '') || roomDifficulty}` : '⌨️ Normal Typing Mode'}
             </span>
           </div>
           <div className="font-mono text-3xl font-extrabold tracking-[0.3em] text-sun-300">{code}</div>
@@ -585,7 +564,7 @@ function Room({ code, initialMeta, onLeave }) {
 
       {state && (
         <Card className="space-y-3"><div className="flex items-center justify-between"><h3 className="flex items-center gap-2 font-display text-lg font-bold"><Users size={18} />Players ({players.length}/{state.max_players})</h3>
-          <span className="text-sm text-white/50">{state.status === 'waiting' ? 'Waiting room' : state.status === 'countdown' ? 'Starting…' : state.status === 'playing' ? (isDuelMode ? '5-minute Duel in progress' : isGameMode ? 'Game in progress' : 'Race in progress') : 'Finished'}</span></div>
+          <span className="text-sm text-white/50">{state.status === 'waiting' ? 'Waiting room' : state.status === 'countdown' ? 'Starting…' : state.status === 'playing' ? (isDuelMode ? '100 HP Duel in progress' : isGameMode ? 'Game in progress' : 'Race in progress') : 'Finished'}</span></div>
           {players.map((p, i) => (
             <div key={p.id} className="flex items-center gap-3"><Avatar name={p.avatar} size={40} />
               <div className="min-w-0 flex-1"><div className="flex items-center gap-2 text-sm"><b className="truncate">{p.name}{p.id === me.id && ' (you)'}</b>{p.host && <Crown size={14} className="text-sun-300" />}{!p.connected && <span className="text-xs text-rose-300">disconnected</span>}
@@ -612,7 +591,6 @@ function Room({ code, initialMeta, onLeave }) {
           oppName={oppLive?.name || 'Opponent'}
           myHp={mineLive?.hp ?? DUEL_MAX_HP}
           oppHp={oppLive?.hp ?? DUEL_MAX_HP}
-          timeLeft={duelTimeLeft}
           active={playing && !results}
           attackTick={duelAttackTick}
           oppWords={oppLive?.wordsDone || 0}
@@ -706,7 +684,7 @@ function Online({ initialMode = 'typing', duelFocused = false }) {
     <div className="space-y-4"><ErrorNote>{err}</ErrorNote>
       <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2"><Users className="text-leaf-400" /><h3 className="font-display text-xl font-bold">{duelFocused ? 'Create a Duel room (5:00)' : 'Create a room'}</h3></div>
+          <div className="flex items-center gap-2"><Users className="text-leaf-400" /><h3 className="font-display text-xl font-bold">{duelFocused ? 'Create a Duel room (100 HP)' : 'Create a room'}</h3></div>
           <div className="flex rounded-xl bg-white/5 p-1 text-xs">
             <button type="button" onClick={() => setIsPublic(false)} className={`rounded-lg px-3 py-1.5 font-semibold transition ${!isPublic ? 'bg-sky-400 text-ink-900' : 'text-white/70'}`}>Private (invite)</button>
             <button type="button" onClick={() => setIsPublic(true)} className={`rounded-lg px-3 py-1.5 font-semibold transition ${isPublic ? 'bg-sky-400 text-ink-900' : 'text-white/70'}`}>Public (open)</button>
@@ -729,7 +707,7 @@ function Online({ initialMode = 'typing', duelFocused = false }) {
             <button type="button" onClick={() => setRoomMode('duel')}
               className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition ${roomMode === 'duel' ? 'border-rose-400 bg-rose-400/15' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-400/20 text-rose-300"><Swords size={20} /></span>
-              <div><div className="font-display text-base font-bold">Duel with Opponent</div><div className="text-xs text-white/60">5-minute word-by-word 1v1 typing fight.</div></div>
+              <div><div className="font-display text-base font-bold">Duel with Opponent</div><div className="text-xs text-white/60">100 HP word-by-word 1v1 typing fight.</div></div>
             </button>
           </div>
         </div>
@@ -775,7 +753,7 @@ function Online({ initialMode = 'typing', duelFocused = false }) {
 
         {roomMode === 'duel' && (
           <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-sm text-white/80">
-            <b className="text-rose-200">5-Minute Word Duel:</b> Words appear one by one in a row. Type faster than your opponent to strike and drop their 1,000 HP—first KO or highest HP when 5:00 ends wins!
+            <b className="text-rose-200">100 HP Word Duel:</b> Words appear one by one in a row. Both fighters start with 100 HP—type words faster to strike your opponent's health down to 0 HP for the KO win!
           </div>
         )}
 
@@ -786,7 +764,7 @@ function Online({ initialMode = 'typing', duelFocused = false }) {
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Card className="space-y-3"><Shuffle className="text-sky-300" /><h3 className="font-display text-lg font-bold">Random opponent</h3><p className="text-sm text-white/60">Join an open {roomMode === 'duel' ? '5-minute Duel ' : roomMode === 'game' ? `${activeGame.name} ` : 'normal typing '}room or open one and wait.</p><button className="btn-primary w-full" disabled={!!busy} onClick={() => run('q', () => api('/rooms/quick', { method: 'POST', body: { public: true, ...modePayload } }), modePayload)}>{busy === 'q' ? 'Finding…' : 'Find match'}</button></Card>
+        <Card className="space-y-3"><Shuffle className="text-sky-300" /><h3 className="font-display text-lg font-bold">Random opponent</h3><p className="text-sm text-white/60">Join an open {roomMode === 'duel' ? '100 HP Duel ' : roomMode === 'game' ? `${activeGame.name} ` : 'normal typing '}room or open one and wait.</p><button className="btn-primary w-full" disabled={!!busy} onClick={() => run('q', () => api('/rooms/quick', { method: 'POST', body: { public: true, ...modePayload } }), modePayload)}>{busy === 'q' ? 'Finding…' : 'Find match'}</button></Card>
         <Card className="space-y-3"><Link2 className="text-sakura-400" /><h3 className="font-display text-lg font-bold">Join with code</h3><input className="input text-center font-mono uppercase tracking-[0.3em]" maxLength={8} placeholder="ABCDE" value={code} onChange={e => setCode(e.target.value.toUpperCase())} /><button className="btn-primary w-full" disabled={code.length < 3} onClick={() => join()}>Join room</button></Card>
       </div>
 
@@ -797,7 +775,7 @@ function Online({ initialMode = 'typing', duelFocused = false }) {
             <div className="flex items-center gap-3">
               <span className="font-mono font-bold tracking-widest">{r.code}</span>
               <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-white/75">
-                {r.mode === 'duel' ? '⚔️ Duel (5:00)' : rg ? `🎮 ${rg.name} · ${AI_LEVELS[r.difficulty]?.label.replace(' AI', '') || r.difficulty || 'Intermediate'}` : '⌨️ Normal Typing'}
+                {r.mode === 'duel' ? '⚔️ Duel (100 HP)' : rg ? `🎮 ${rg.name} · ${AI_LEVELS[r.difficulty]?.label.replace(' AI', '') || r.difficulty || 'Intermediate'}` : '⌨️ Normal Typing'}
               </span>
             </div>
             <div className="flex items-center gap-3">
@@ -817,7 +795,7 @@ export default function Multiplayer() {
   const [tab, setTab] = useState('online')
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader icon={Swords} title="Multiplayer" subtitle="Race real players, fight in a 5-minute word Duel, or train against a computer opponent." />
+      <PageHeader icon={Swords} title="Multiplayer" subtitle="Race real players, fight in a 100 HP word Duel, or train against a computer opponent." />
       <div className="mb-5 flex flex-wrap gap-2">
         {[
           ['online', 'Online (real players)', Users],

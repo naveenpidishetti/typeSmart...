@@ -10,8 +10,7 @@ import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { Card } from './ui'
 
-export const DUEL_MAX_HP = 1000
-export const DUEL_DURATION_SEC = 300 // 5 minutes
+export const DUEL_MAX_HP = 100
 
 function nextWord(prev) {
   let w = ''
@@ -27,15 +26,8 @@ function makeQueue(n = 6) {
   return arr
 }
 
-export function fmtTimer(sec) {
-  const s = Math.max(0, Math.ceil(sec))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
-}
-
 /**
- * Shared 5-minute word-by-word 1v1 fighting arena used by both Online Duel rooms and Duel vs AI.
+ * Shared 100 HP word-by-word 1v1 fighting arena used by both Online Duel rooms and Duel vs AI.
  */
 export function DuelArena({
   meName = 'You',
@@ -43,7 +35,6 @@ export function DuelArena({
   myHp = DUEL_MAX_HP,
   oppHp = DUEL_MAX_HP,
   maxHp = DUEL_MAX_HP,
-  timeLeft = DUEL_DURATION_SEC,
   active = true,
   attackTick = 0, // { seq, side: 'me' | 'opp', damage, word }
   oppWords = 0,
@@ -112,7 +103,7 @@ export function DuelArena({
       if (nextPos >= cur.length) {
         const nextCombo = cmb + 1
         const nextDone = wDone + 1
-        const damage = 12 + cur.length * 2 + (wErr === 0 ? 4 : 0) + Math.min(10, Math.floor(nextCombo / 3) * 2)
+        const damage = Math.min(12, 3 + cur.length + (wErr === 0 ? 2 : 0) + Math.min(3, Math.floor(nextCombo / 3)))
         const sec = Math.max(0.5, (performance.now() - counts.current.t0) / 1000)
         const tot = counts.current.c + counts.current.e
         const wpm = Math.round(((counts.current.c / 5) / (sec / 60)) * 10) / 10
@@ -167,12 +158,12 @@ export function DuelArena({
         badgeClass="right-3 bottom-3"
       />
 
-      {/* Top HP & 5:00 Clock HUD */}
+      {/* Top 100 HP HUD */}
       <div className="z-10 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
         <div className="min-w-0">
           <div className="mb-1 flex items-center justify-between text-xs font-bold sm:text-sm">
             <span className="truncate text-sky-300">{meName}</span>
-            <span className="text-white/80">{Math.max(0, Math.ceil(myHp))}/{maxHp}</span>
+            <span className="text-white/80">{Math.max(0, Math.ceil(myHp))}/{maxHp} HP</span>
           </div>
           <div className="h-3.5 overflow-hidden rounded-full bg-black/45 ring-1 ring-white/25">
             <div
@@ -189,15 +180,13 @@ export function DuelArena({
         </div>
 
         <div className="rounded-2xl border border-white/15 bg-ink-900/80 px-3.5 py-2 text-center">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-white/50">Battle</div>
-          <div className={`font-mono text-xl font-extrabold sm:text-2xl ${timeLeft <= 30 ? 'text-rose-300' : 'text-sun-300'}`}>
-            {fmtTimer(timeLeft)}
-          </div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-white/50">Duel</div>
+          <div className="font-display text-xl font-extrabold text-sun-300 sm:text-2xl">VS</div>
         </div>
 
         <div className="min-w-0">
           <div className="mb-1 flex items-center justify-between text-xs font-bold sm:text-sm">
-            <span className="text-white/80">{Math.max(0, Math.ceil(oppHp))}/{maxHp}</span>
+            <span className="text-white/80">{Math.max(0, Math.ceil(oppHp))}/{maxHp} HP</span>
             <span className="truncate text-sakura-300">{oppName}</span>
           </div>
           <div className="h-3.5 rotate-180 overflow-hidden rounded-full bg-black/45 ring-1 ring-white/25">
@@ -265,7 +254,7 @@ export function DuelArena({
       <div className={`z-10 rounded-2xl border bg-ink-900/85 p-4 backdrop-blur transition ${wrongFlash ? 'border-rose-400 bg-rose-500/15' : 'border-white/15'}`}>
         <div className="mb-2 flex items-center justify-between text-xs text-white/55">
           <span>Type the highlighted word to strike your opponent</span>
-          <span>First KO or highest HP after 5:00 wins</span>
+          <span>First to drop opponent&apos;s 100 HP to 0 wins</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           {words.slice(0, 5).map((w, idx) => {
@@ -301,14 +290,13 @@ export function DuelArena({
   )
 }
 
-/** Solo 5-minute Duel vs Computer Opponent (available directly in the Duel tab for instant play/practice). */
+/** Solo 100 HP Duel vs Computer Opponent (available directly in the Duel tab for instant play/practice). */
 export function DuelVsAI() {
   const { me, applyReward } = useAuth()
   const [level, setLevel] = useState('intermediate')
   const [phase, setPhase] = useState('menu') // menu | play | over
   const [myHp, setMyHp] = useState(DUEL_MAX_HP)
   const [oppHp, setOppHp] = useState(DUEL_MAX_HP)
-  const [timeLeft, setTimeLeft] = useState(DUEL_DURATION_SEC)
   const [oppStats, setOppStats] = useState({ words: 0, wpm: 0 })
   const [attackTick, setAttackTick] = useState(0)
   const [summary, setSummary] = useState(null)
@@ -355,7 +343,7 @@ export function DuelVsAI() {
       myHp: DUEL_MAX_HP, oppHp: DUEL_MAX_HP, ended: false,
       seq: 0, myCorrect: 0, myErrors: 0, myWords: 0, startTs: Date.now(), oppWords: 0,
     }
-    setMyHp(DUEL_MAX_HP); setOppHp(DUEL_MAX_HP); setTimeLeft(DUEL_DURATION_SEC)
+    setMyHp(DUEL_MAX_HP); setOppHp(DUEL_MAX_HP)
     setOppStats({ words: 0, wpm: 0 }); setSummary(null); setPhase('play')
   }
 
@@ -363,19 +351,10 @@ export function DuelVsAI() {
     if (phase !== 'play') return
     const ai = AI_LEVELS[level] || AI_LEVELS.intermediate
     const wordIntervalMs = Math.max(900, Math.round((5.2 / ((ai.wpm * 5) / 60)) * 1000))
-    const timerId = setInterval(() => {
-      const s = stateRef.current
-      if (s.ended) return
-      const left = DUEL_DURATION_SEC - (Date.now() - s.startTs) / 1000
-      setTimeLeft(Math.max(0, left))
-      if (left <= 0) {
-        finishMatch(s.myHp >= s.oppHp ? 'you' : 'ai')
-      }
-    }, 250)
     const aiId = setInterval(() => {
       const s = stateRef.current
       if (s.ended) return
-      const dmg = 16 + Math.floor(Math.random() * 7)
+      const dmg = 6 + Math.floor(Math.random() * 5)
       s.myHp = Math.max(0, s.myHp - dmg)
       s.oppWords++
       s.seq++
@@ -384,14 +363,14 @@ export function DuelVsAI() {
       setAttackTick({ seq: s.seq, side: 'opp', damage: dmg, word: '' })
       if (s.myHp <= 0) finishMatch('ai')
     }, wordIntervalMs)
-    return () => { clearInterval(timerId); clearInterval(aiId) }
+    return () => clearInterval(aiId)
   }, [phase, level, finishMatch])
 
   if (phase === 'menu') {
     return (
       <Card className="space-y-4">
-        <div className="flex items-center gap-2"><Swords className="text-sun-300" /><h3 className="font-display text-xl font-bold">Practice Duel vs Computer (5:00)</h3></div>
-        <p className="text-sm text-white/70">Fight a 5-minute 1v1 typing battle! Words appear one by one in a row—type faster than your opponent to deal damage and win by KO or higher HP.</p>
+        <div className="flex items-center gap-2"><Swords className="text-sun-300" /><h3 className="font-display text-xl font-bold">Practice Duel vs Computer (100 HP)</h3></div>
+        <p className="text-sm text-white/70">Each player starts with 100 HP. Words appear one by one in a row—every word you type decreases your opponent&apos;s HP until one fighter hits 0 HP!</p>
         <div className="flex flex-wrap gap-2">
           {Object.entries(AI_LEVELS).map(([k, v]) => (
             <button key={k} onClick={() => setLevel(k)} className={`btn ${level === k ? 'bg-sun-400 text-ink-900' : 'bg-white/10'}`}>
@@ -399,7 +378,7 @@ export function DuelVsAI() {
             </button>
           ))}
         </div>
-        <button className="btn-primary" onClick={start}><Swords size={18} />Start 5-minute Duel</button>
+        <button className="btn-primary" onClick={start}><Swords size={18} />Start 100 HP Duel</button>
       </Card>
     )
   }
@@ -426,7 +405,6 @@ export function DuelVsAI() {
       oppName={AI_LEVELS[level]?.label || 'Rival AI'}
       myHp={myHp}
       oppHp={oppHp}
-      timeLeft={timeLeft}
       active={phase === 'play'}
       attackTick={attackTick}
       oppWords={oppStats.words}

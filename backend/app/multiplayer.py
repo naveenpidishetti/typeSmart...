@@ -9,7 +9,7 @@ from . import models, progression as prog
 from .security import current_user, user_from_token
 
 router = APIRouter(tags=["multiplayer"])
-MAX_PLAYERS, MIN_PLAYERS, MATCH_LIMIT_SEC, DUEL_LIMIT_SEC, DUEL_MAX_HP, MAX_CPM = 4, 2, 180, 300, 1000, 1500
+MAX_PLAYERS, MIN_PLAYERS, MATCH_LIMIT_SEC, DUEL_LIMIT_SEC, DUEL_MAX_HP, MAX_CPM = 4, 2, 180, 3600, 100, 1500
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 PASSAGES = [
@@ -307,7 +307,7 @@ async def ws_room(ws: WebSocket, code: str, token: str = ""):
                 me.correct = max(me.correct, min(c, 20000, int(cap)))
                 me.errors = max(me.errors, max(0, min(e, 5000)))
                 me.words_done = max(me.words_done, int(msg.get("wordsDone", 0)))
-                dmg = max(1, min(60, int(msg.get("damage", 15))))
+                dmg = max(1, min(15, int(msg.get("damage", 8))))
                 me.score += dmg * 10
                 ko = False
                 for p in room.players.values():
