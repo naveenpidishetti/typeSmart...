@@ -33,7 +33,7 @@ export async function api(path, { method = 'GET', body, params } = {}) {
   try {
     res = await fetch(API_BASE + path + qs, { method, headers, body: body ? JSON.stringify(body) : undefined })
   } catch {
-    throw new ApiError('Cannot reach the TypeSmart server. Please try again shortly.', 0)
+    throw new ApiError('Cannot reach the Type-Smart server. Please try again shortly.', 0)
   }
   const data = await res.json().catch(() => null)
   if (!res.ok) {

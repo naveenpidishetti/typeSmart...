@@ -120,7 +120,7 @@ export default function Lessons() {
   const hd = hover ? describeChar(hover) : null
   return (
     <div className="mx-auto max-w-5xl">
-      <PageHeader icon={GraduationCap} title="TypeSmart Academy" subtitle="Master your keyboard — learn which finger presses which key." />
+      <PageHeader icon={GraduationCap} title="Type-Smart Academy" subtitle="Master your keyboard — learn which finger presses which key." />
       <div className="mb-5 flex gap-2">
         {[['lessons', 'Lessons', GraduationCap], ['chart', 'Finger chart', Hand]].map(([id, label, Icon]) => <button key={id} onClick={() => setTab(id)} className={`btn ${tab === id ? 'bg-sky-400 text-ink-900' : 'bg-white/10'}`}><Icon size={17} />{label}</button>)}
       </div>

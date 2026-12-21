@@ -32,11 +32,14 @@ class Player:
         self.finished_at: float | None = None
         self.place: int | None = None
         self.xp = 0
+        self.outcome: str | None = None
+        self.score: int = 0
 
 
 class LiveRoom:
-    def __init__(self, code, host_id, public):
+    def __init__(self, code, host_id, public, mode="typing", game_id=None, difficulty="intermediate"):
         self.code, self.host_id, self.public = code, host_id, public
+        self.mode, self.game_id, self.difficulty = mode, game_id, difficulty
         self.status = "waiting"            # waiting | countdown | playing | done
         self.players: dict[int, Player] = {}
         self.text = random.choice(PASSAGES)
@@ -62,10 +65,12 @@ class LiveRoom:
         return {"id": p.user_id, "name": p.name, "avatar": p.avatar, "host": p.user_id == self.host_id,
                 "connected": p.connected, "progress": round(p.correct / len(self.text), 4),
                 "wpm": round(wpm, 1), "accuracy": round(100 * p.correct / tot, 1) if tot else 100.0,
-                "finished": p.finished_at is not None, "place": p.place, "xp": p.xp}
+                "finished": p.finished_at is not None, "place": p.place, "xp": p.xp,
+                "outcome": p.outcome, "score": p.score}
 
     def snapshot(self):
         return {"type": "state", "code": self.code, "status": self.status, "public": self.public,
+                "mode": self.mode, "game_id": self.game_id, "difficulty": self.difficulty,
                 "host_id": self.host_id, "max_players": MAX_PLAYERS, "min_players": MIN_PLAYERS,
                 "players": [self.live(p) for p in self.players.values()],
                 "text_length": len(self.text)}
@@ -93,9 +98,10 @@ def _new_code():
             return c
 
 
-def _make_room(db: Session, user: models.User, public: bool) -> LiveRoom:
+def _make_room(db: Session, user: models.User, public: bool, mode: str = "typing",
+               game_id: str | None = None, difficulty: str = "intermediate") -> LiveRoom:
     code = _new_code()
-    room = LiveRoom(code, user.id, public)
+    room = LiveRoom(code, user.id, public, mode=mode, game_id=game_id, difficulty=difficulty)
     row = models.Room(code=code, host_id=user.id, is_public=public, text=room.text)
     db.add(row); db.commit()
     room.db_id = row.id
@@ -105,21 +111,30 @@ def _make_room(db: Session, user: models.User, public: bool) -> LiveRoom:
 
 class CreateRoomIn(BaseModel):
     public: bool = False
+    mode: str = "typing"
+    game_id: str | None = None
+    difficulty: str = "intermediate"
 
 
 @router.post("/api/rooms", status_code=201)
 def create_room(data: CreateRoomIn, user: models.User = Depends(current_user),
                 db: Session = Depends(get_db)):
-    return {"code": _make_room(db, user, data.public).code}
+    mode = "game" if data.mode == "game" else "typing"
+    return {"code": _make_room(db, user, data.public, mode=mode, game_id=data.game_id,
+                               difficulty=data.difficulty).code}
 
 
 @router.post("/api/rooms/quick")
-def quick_match(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+def quick_match(data: CreateRoomIn | None = None, user: models.User = Depends(current_user),
+                db: Session = Depends(get_db)):
     """Random opponent: join a public room that is still waiting, or open one and wait."""
+    mode = "game" if (data and data.mode == "game") else "typing"
+    gid = data.game_id if (data and mode == "game") else None
+    diff = data.difficulty if data else "intermediate"
     for r in ROOMS.values():
-        if r.public and r.joinable():
+        if r.public and r.joinable() and r.mode == mode and (mode != "game" or r.game_id == gid):
             return {"code": r.code, "created": False}
-    return {"code": _make_room(db, user, True).code, "created": True}
+    return {"code": _make_room(db, user, True, mode=mode, game_id=gid, difficulty=diff).code, "created": True}
 
 
 @router.get("/api/rooms/{code}")
@@ -128,12 +143,14 @@ def room_info(code: str, user: models.User = Depends(current_user)):
     if not r:
         raise HTTPException(404, "Room not found or already closed")
     return {"code": r.code, "status": r.status, "players": len(r.players),
-            "max_players": MAX_PLAYERS, "public": r.public}
+            "max_players": MAX_PLAYERS, "public": r.public,
+            "mode": r.mode, "game_id": r.game_id, "difficulty": r.difficulty}
 
 
 @router.get("/api/rooms/public/open")
 def open_rooms(user: models.User = Depends(current_user)):
-    return [{"code": r.code, "players": len(r.players), "max_players": MAX_PLAYERS}
+    return [{"code": r.code, "players": len(r.players), "max_players": MAX_PLAYERS,
+             "mode": r.mode, "game_id": r.game_id, "difficulty": r.difficulty}
             for r in ROOMS.values() if r.public and r.joinable()]
 
 
@@ -155,7 +172,8 @@ async def _countdown(room: LiveRoom):
     for p in room.players.values():
         p.reset()
     room.status, room.start_ts = "playing", time.time()
-    await room.broadcast({"type": "start", "text": room.text})
+    await room.broadcast({"type": "start", "text": room.text, "mode": room.mode,
+                          "game_id": room.game_id, "difficulty": room.difficulty})
     await room.broadcast(room.snapshot())
     room.timer = asyncio.create_task(_limit(room))
 
@@ -173,7 +191,10 @@ async def _finalize(room: LiveRoom):
     if room.timer and room.timer is not asyncio.current_task():
         room.timer.cancel()
     ps = list(room.players.values())
-    finished = sorted([p for p in ps if p.finished_at], key=lambda p: p.finished_at)
+    finished = sorted([p for p in ps if p.finished_at],
+                      key=lambda p: (0 if (room.mode != "game" or p.outcome == "win") else 1,
+                                     -(p.score or 0) if room.mode == "game" else 0,
+                                     p.finished_at))
     rest = sorted([p for p in ps if not p.finished_at], key=lambda p: -p.correct)
     db = SessionLocal()
     try:
@@ -254,7 +275,8 @@ async def ws_room(ws: WebSocket, code: str, token: str = ""):
         me = room.players[user.id] = Player(user, ws)
     await room.broadcast(room.snapshot())
     if room.status == "playing":
-        await ws.send_json({"type": "start", "text": room.text})
+        await ws.send_json({"type": "start", "text": room.text, "mode": room.mode,
+                            "game_id": room.game_id, "difficulty": room.difficulty})
     try:
         while True:
             msg = await ws.receive_json()
@@ -267,11 +289,15 @@ async def ws_room(ws: WebSocket, code: str, token: str = ""):
             elif t == "progress" and room.status == "playing" and not me.finished_at:
                 c, e = int(msg.get("correct", 0)), int(msg.get("errors", 0))
                 cap = room.elapsed() * MAX_CPM / 60 + 5          # reject impossible jumps
-                me.correct = max(me.correct, min(c, len(room.text), int(cap)))
+                limit = len(room.text) if room.mode != "game" else 20000
+                me.correct = max(me.correct, min(c, limit, int(cap)))
                 me.errors = max(me.errors, max(0, min(e, 5000)))
                 await room.broadcast(room.snapshot())
             elif t == "finish" and room.status == "playing" and not me.finished_at:
-                if me.correct >= len(room.text):
+                if room.mode == "game" or me.correct >= len(room.text):
+                    if room.mode == "game":
+                        me.outcome = "win" if msg.get("outcome") == "win" else "lose"
+                        me.score = max(0, int(msg.get("score", 0)))
                     me.finished_at = room.elapsed()
                     await room.broadcast(room.snapshot())
                     if all(x.finished_at or not x.connected for x in room.players.values()):

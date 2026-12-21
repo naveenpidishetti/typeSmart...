@@ -17,7 +17,7 @@ function Shell({ title, subtitle, children, footer }) {
           className="glass w-full max-w-md !bg-ink-900/75 p-7 shadow-glow">
           <div className="mb-5 flex items-center gap-3">
             <span className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-sun-400 to-sakura-400 text-ink-900"><Keyboard size={26} /></span>
-            <div><div className="font-display text-3xl font-extrabold leading-none">TypeSmart</div><div className="text-sm text-sun-300">Type. Play. Level up.</div></div>
+            <div><div className="font-display text-3xl font-extrabold leading-none">Type-Smart</div><div className="text-sm text-sun-300">Type. Play. Level up.</div></div>
           </div>
           <h1 className="font-display text-2xl font-bold">{title}</h1>
           {subtitle && <p className="mb-4 text-white/60">{subtitle}</p>}

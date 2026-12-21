@@ -951,44 +951,83 @@ async function handleRequest(req: Request): Promise<Response> {
     const recentSince = new Date(Date.now() - 30 * 60_000).toISOString();
     const { data: rows } = await sb
       .from("rooms")
-      .select("code")
+      .select("code, mode, game_id, difficulty")
       .eq("is_public", true)
       .eq("status", "waiting")
       .gte("created_at", recentSince)
       .order("id", { ascending: false })
       .limit(20);
-    return json((rows || []).map((r) => ({ code: r.code, players: 1, max_players: 4 })));
+    return json(
+      (rows || []).map((r) => ({
+        code: r.code,
+        players: 1,
+        max_players: 4,
+        mode: r.mode || "typing",
+        game_id: r.game_id || null,
+        difficulty: r.difficulty || "intermediate",
+      })),
+    );
   }
 
   if (method === "POST" && path === "/rooms") {
     const body = await readJson(req);
     const isPublic = Boolean(body.public);
+    const mode = body.mode === "game" ? "game" : "typing";
+    const gameId = mode === "game" ? String(body.game_id ?? "") : null;
+    const difficulty = String(body.difficulty ?? "intermediate");
+    if (mode === "game" && !GAME_IDS.includes(gameId!)) {
+      throw new HttpError(422, "Please select a valid game");
+    }
+    if (!(difficulty in AI_LEVELS)) {
+      throw new HttpError(422, "Invalid difficulty level");
+    }
     const code = makeRoomCode();
     const text = pickPassage();
     const { error } = await sb
       .from("rooms")
-      .insert({ code, host_id: user.id, is_public: isPublic, status: "waiting", text });
+      .insert({ code, host_id: user.id, is_public: isPublic, status: "waiting", text, mode, game_id: gameId, difficulty });
     if (error) throw new HttpError(500, "Could not create room");
-    return json({ code, host_id: user.id, text, public: isPublic, status: "waiting", max_players: 4, min_players: 2 }, 201);
+    return json(
+      { code, host_id: user.id, text, public: isPublic, mode, game_id: gameId, difficulty, status: "waiting", max_players: 4, min_players: 2 },
+      201,
+    );
   }
 
   if (method === "POST" && path === "/rooms/quick") {
+    let body: Record<string, unknown> = {};
+    try {
+      const raw = await req.text();
+      if (raw) body = JSON.parse(raw);
+    } catch {
+      body = {};
+    }
+    const mode = body.mode === "game" ? "game" : "typing";
+    const gameId = mode === "game" ? String(body.game_id ?? "") : null;
+    const difficulty = String(body.difficulty ?? "intermediate");
+    if (mode === "game" && !GAME_IDS.includes(gameId!)) {
+      throw new HttpError(422, "Please select a valid game");
+    }
+    if (!(difficulty in AI_LEVELS)) {
+      throw new HttpError(422, "Invalid difficulty level");
+    }
     const recentSince = new Date(Date.now() - 30 * 60_000).toISOString();
-    const { data: open } = await sb
+    let q = sb
       .from("rooms")
       .select("code")
       .eq("is_public", true)
       .eq("status", "waiting")
+      .eq("mode", mode)
       .gte("created_at", recentSince)
       .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (mode === "game") q = q.eq("game_id", gameId);
+    const { data: open } = await q.maybeSingle();
     if (open) return json({ code: open.code, created: false });
     const code = makeRoomCode();
     const text = pickPassage();
     const { error } = await sb
       .from("rooms")
-      .insert({ code, host_id: user.id, is_public: true, status: "waiting", text });
+      .insert({ code, host_id: user.id, is_public: true, status: "waiting", text, mode, game_id: gameId, difficulty });
     if (error) throw new HttpError(500, "Could not create room");
     return json({ code, created: true });
   }
@@ -1011,7 +1050,7 @@ async function handleRequest(req: Request): Promise<Response> {
       .from("rooms")
       .update(patch)
       .eq("id", room.id)
-      .select("code, status, text, host_id, is_public")
+      .select("code, status, text, host_id, is_public, mode, game_id, difficulty")
       .single();
     if (error || !updated) throw new HttpError(500, "Could not update room");
     return json(updated);
@@ -1088,6 +1127,9 @@ async function handleRequest(req: Request): Promise<Response> {
       public: room.is_public,
       host_id: room.host_id,
       text: room.text || pickPassage(),
+      mode: room.mode || "typing",
+      game_id: room.game_id || null,
+      difficulty: room.difficulty || "intermediate",
     });
   }
 

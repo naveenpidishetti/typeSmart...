@@ -21,7 +21,7 @@ export function LoadingScreen({ label = 'Loading…' }) {
     <div className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_center,#1f3354,#0f1a2e)]">
       <div className="text-center">
         <div className="mx-auto mb-4 grid h-16 w-16 animate-bounce place-items-center rounded-2xl bg-gradient-to-br from-sun-400 to-sakura-400 font-display text-3xl font-extrabold text-ink-900">T</div>
-        <div className="font-display text-xl font-bold">TypeSmart</div>
+        <div className="font-display text-xl font-bold">Type-Smart</div>
         <div className="mt-1 text-white/60">{label}</div>
         <div className="mx-auto mt-4 h-1.5 w-40 overflow-hidden rounded-full bg-white/10"><div className="h-full w-1/2 animate-[pulse_1s_ease-in-out_infinite] rounded-full bg-gradient-to-r from-sky-400 to-leaf-400" /></div>
       </div>

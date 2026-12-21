@@ -31,7 +31,7 @@ export default function Layout() {
     <div className="flex h-full flex-col gap-5 p-4">
       <div className="flex items-center gap-2 px-1">
         <span className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-sky-400 to-leaf-400 font-display text-xl font-extrabold text-ink-900">T</span>
-        <div><div className="font-display text-xl font-extrabold leading-none">TypeSmart</div><div className="text-xs text-white/50">Anime Typing Academy</div></div>
+        <div><div className="font-display text-xl font-extrabold leading-none">Type-Smart</div><div className="text-xs text-white/50">Anime Typing Academy</div></div>
       </div>
       {links}
       <div className="mt-auto space-y-3">
@@ -46,7 +46,7 @@ export default function Layout() {
     <div className="flex min-h-full bg-[radial-gradient(ellipse_at_top_left,#1f3354_0%,#0f1a2e_55%)]">
       <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/10 bg-ink-900/60 backdrop-blur lg:block">{side}</aside>
       <div className="fixed inset-x-0 top-0 z-30 flex items-center justify-between border-b border-white/10 bg-ink-900/90 px-4 py-2.5 backdrop-blur lg:hidden">
-        <div className="font-display text-xl font-extrabold">TypeSmart</div>
+        <div className="font-display text-xl font-extrabold">Type-Smart</div>
         <button className="btn-ghost !px-3 !py-2" onClick={() => setOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
       </div>
       {open && <div className="fixed inset-0 z-40 lg:hidden"><div className="absolute inset-0 bg-black/60" onClick={() => setOpen(false)} />
