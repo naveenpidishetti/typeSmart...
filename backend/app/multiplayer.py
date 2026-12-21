@@ -9,7 +9,7 @@ from . import models, progression as prog
 from .security import current_user, user_from_token
 
 router = APIRouter(tags=["multiplayer"])
-MAX_PLAYERS, MIN_PLAYERS, MATCH_LIMIT_SEC, MAX_CPM = 4, 2, 180, 1500
+MAX_PLAYERS, MIN_PLAYERS, MATCH_LIMIT_SEC, DUEL_LIMIT_SEC, DUEL_MAX_HP, MAX_CPM = 4, 2, 180, 300, 1000, 1500
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 PASSAGES = [
@@ -34,6 +34,8 @@ class Player:
         self.xp = 0
         self.outcome: str | None = None
         self.score: int = 0
+        self.hp: int = DUEL_MAX_HP
+        self.words_done: int = 0
 
 
 class LiveRoom:
@@ -62,11 +64,13 @@ class LiveRoom:
         end = p.finished_at if p.finished_at else el
         wpm = (p.correct / 5) / (max(end, 0.001) / 60) if p.correct and end else 0
         tot = p.correct + p.errors
+        prog_val = (round(max(0, p.hp) / DUEL_MAX_HP, 4) if self.mode == "duel"
+                    else round(p.correct / len(self.text), 4))
         return {"id": p.user_id, "name": p.name, "avatar": p.avatar, "host": p.user_id == self.host_id,
-                "connected": p.connected, "progress": round(p.correct / len(self.text), 4),
+                "connected": p.connected, "progress": prog_val,
                 "wpm": round(wpm, 1), "accuracy": round(100 * p.correct / tot, 1) if tot else 100.0,
                 "finished": p.finished_at is not None, "place": p.place, "xp": p.xp,
-                "outcome": p.outcome, "score": p.score}
+                "outcome": p.outcome, "score": p.score, "hp": p.hp, "wordsDone": p.words_done}
 
     def snapshot(self):
         return {"type": "state", "code": self.code, "status": self.status, "public": self.public,
@@ -119,7 +123,7 @@ class CreateRoomIn(BaseModel):
 @router.post("/api/rooms", status_code=201)
 def create_room(data: CreateRoomIn, user: models.User = Depends(current_user),
                 db: Session = Depends(get_db)):
-    mode = "game" if data.mode == "game" else "typing"
+    mode = data.mode if data.mode in ("game", "duel") else "typing"
     return {"code": _make_room(db, user, data.public, mode=mode, game_id=data.game_id,
                                difficulty=data.difficulty).code}
 
@@ -128,7 +132,7 @@ def create_room(data: CreateRoomIn, user: models.User = Depends(current_user),
 def quick_match(data: CreateRoomIn | None = None, user: models.User = Depends(current_user),
                 db: Session = Depends(get_db)):
     """Random opponent: join a public room that is still waiting, or open one and wait."""
-    mode = "game" if (data and data.mode == "game") else "typing"
+    mode = data.mode if (data and data.mode in ("game", "duel")) else "typing"
     gid = data.game_id if (data and mode == "game") else None
     diff = data.difficulty if data else "intermediate"
     for r in ROOMS.values():
@@ -179,7 +183,7 @@ async def _countdown(room: LiveRoom):
 
 
 async def _limit(room: LiveRoom):
-    await asyncio.sleep(MATCH_LIMIT_SEC)
+    await asyncio.sleep(DUEL_LIMIT_SEC if room.mode == "duel" else MATCH_LIMIT_SEC)
     if room.status == "playing":
         await _finalize(room)
 
@@ -191,14 +195,18 @@ async def _finalize(room: LiveRoom):
     if room.timer and room.timer is not asyncio.current_task():
         room.timer.cancel()
     ps = list(room.players.values())
-    finished = sorted([p for p in ps if p.finished_at],
-                      key=lambda p: (0 if (room.mode != "game" or p.outcome == "win") else 1,
-                                     -(p.score or 0) if room.mode == "game" else 0,
-                                     p.finished_at))
-    rest = sorted([p for p in ps if not p.finished_at], key=lambda p: -p.correct)
+    if room.mode == "duel":
+        ordered = sorted(ps, key=lambda p: (-p.hp, -p.words_done, -p.correct))
+    else:
+        finished = sorted([p for p in ps if p.finished_at],
+                          key=lambda p: (0 if (room.mode != "game" or p.outcome == "win") else 1,
+                                         -(p.score or 0) if room.mode == "game" else 0,
+                                         p.finished_at))
+        rest = sorted([p for p in ps if not p.finished_at], key=lambda p: -p.correct)
+        ordered = finished + rest
     db = SessionLocal()
     try:
-        for i, p in enumerate(finished + rest, 1):
+        for i, p in enumerate(ordered, 1):
             p.place = i
             end = p.finished_at or room.elapsed()
             wpm = round((p.correct / 5) / (end / 60), 1) if p.correct else 0
@@ -207,7 +215,7 @@ async def _finalize(room: LiveRoom):
             user = db.get(models.User, p.user_id)
             xp = 0
             if p.correct >= 20 and len(ps) >= MIN_PLAYERS:
-                xp = prog.session_xp(wpm, acc, p.correct, {1: 40, 2: 25, 3: 15}.get(i, 8) if p.finished_at else 5)
+                xp = prog.session_xp(wpm, acc, p.correct, {1: 40, 2: 25, 3: 15}.get(i, 8) if (p.finished_at or room.mode == "duel") else 5)
             p.xp = xp
             db.add(models.MatchResult(room_id=room.db_id, user_id=p.user_id, placement=i,
                                       wpm=wpm, accuracy=acc, xp_earned=xp))
@@ -224,7 +232,7 @@ async def _finalize(room: LiveRoom):
         db.close()
     results = [{**room.live(p), "award": getattr(p, "award", None) and {
         "leveled_up": p.award["leveled_up"], "new_level": p.award["new_level"],
-        "new_achievements": p.award["new_achievements"]}} for p in finished + rest]
+        "new_achievements": p.award["new_achievements"]}} for p in ordered]
     await room.broadcast({"type": "results", "players": results})
     await room.broadcast(room.snapshot())
 
@@ -289,10 +297,29 @@ async def ws_room(ws: WebSocket, code: str, token: str = ""):
             elif t == "progress" and room.status == "playing" and not me.finished_at:
                 c, e = int(msg.get("correct", 0)), int(msg.get("errors", 0))
                 cap = room.elapsed() * MAX_CPM / 60 + 5          # reject impossible jumps
-                limit = len(room.text) if room.mode != "game" else 20000
+                limit = len(room.text) if room.mode == "typing" else 20000
                 me.correct = max(me.correct, min(c, limit, int(cap)))
                 me.errors = max(me.errors, max(0, min(e, 5000)))
                 await room.broadcast(room.snapshot())
+            elif t == "duel_hit" and room.status == "playing" and room.mode == "duel":
+                c, e = int(msg.get("correct", 0)), int(msg.get("errors", 0))
+                cap = room.elapsed() * MAX_CPM / 60 + 5
+                me.correct = max(me.correct, min(c, 20000, int(cap)))
+                me.errors = max(me.errors, max(0, min(e, 5000)))
+                me.words_done = max(me.words_done, int(msg.get("wordsDone", 0)))
+                dmg = max(1, min(60, int(msg.get("damage", 15))))
+                me.score += dmg * 10
+                ko = False
+                for p in room.players.values():
+                    if p.user_id != user.id:
+                        p.hp = max(0, p.hp - dmg)
+                        if p.hp <= 0:
+                            ko = True
+                await room.broadcast({"type": "duel_hit", "attacker_id": user.id, "damage": dmg,
+                                      "word": str(msg.get("word", ""))[:24]})
+                await room.broadcast(room.snapshot())
+                if ko:
+                    await _finalize(room)
             elif t == "finish" and room.status == "playing" and not me.finished_at:
                 if room.mode == "game" or me.correct >= len(room.text):
                     if room.mode == "game":

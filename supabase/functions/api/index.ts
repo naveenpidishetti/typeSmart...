@@ -972,7 +972,7 @@ async function handleRequest(req: Request): Promise<Response> {
   if (method === "POST" && path === "/rooms") {
     const body = await readJson(req);
     const isPublic = Boolean(body.public);
-    const mode = body.mode === "game" ? "game" : "typing";
+    const mode = body.mode === "game" ? "game" : body.mode === "duel" ? "duel" : "typing";
     const gameId = mode === "game" ? String(body.game_id ?? "") : null;
     const difficulty = String(body.difficulty ?? "intermediate");
     if (mode === "game" && !GAME_IDS.includes(gameId!)) {
@@ -1001,7 +1001,7 @@ async function handleRequest(req: Request): Promise<Response> {
     } catch {
       body = {};
     }
-    const mode = body.mode === "game" ? "game" : "typing";
+    const mode = body.mode === "game" ? "game" : body.mode === "duel" ? "duel" : "typing";
     const gameId = mode === "game" ? String(body.game_id ?? "") : null;
     const difficulty = String(body.difficulty ?? "intermediate");
     if (mode === "game" && !GAME_IDS.includes(gameId!)) {
