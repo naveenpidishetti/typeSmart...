@@ -68,8 +68,15 @@ export function Register() {
     catch (x) { setErr(x.message) } finally { setBusy(false) }
   }
   if (done) return (
-    <Shell title="Check your inbox" subtitle="Your account is ready." footer={<Link className="font-bold text-sky-300 hover:underline" to="/login">Go to login</Link>}>
+    <Shell
+      title={done.auto_verified ? 'Account created' : 'Check your inbox'}
+      subtitle="Your account is ready."
+      footer={<Link className="font-bold text-sky-300 hover:underline" to="/login">Go to login</Link>}
+    >
       <OkNote>{done.message}</OkNote>
+      {done.auto_verified && (
+        <button className="btn-primary w-full" onClick={() => nav('/login')}>Go to login</button>
+      )}
       {done.dev_verify_token && (
         <div className="rounded-xl border border-sun-400/40 bg-sun-500/10 p-3 text-sm">
           <div className="mb-1 font-bold text-sun-300">Dev mode (no email server configured)</div>
