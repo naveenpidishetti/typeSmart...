@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { useRaf, useKeys, clamp, rand } from './hooks'
+import { MobileKeyOverlay } from '../components/TypingArea'
 import { sfx } from '../lib/sound'
 import { gameWord } from '../lib/texts'
 import { Runner } from './art'
@@ -18,7 +19,7 @@ export default function RunnerGame({ game, ai, stats, ctrl, end }) {
   const s = S.current
 
   const front = () => s.obs.find(o => !o.done)
-  useKeys((raw) => {
+  const kb = useKeys((raw) => {
     if (ctrl.current.paused || s.endAt) return
     const o = front(); if (!o) return
     const ch = raw.toLowerCase()
@@ -31,7 +32,7 @@ export default function RunnerGame({ game, ai, stats, ctrl, end }) {
         if (parkour && s.cleared >= GOAL_PARKOUR) { s.endAt = { t: 1, outcome: 'win' }; s.banner = { text: 'Goal reached!', t: 2 } }
       }
     } else { stats.bad(); sfx.error(); s.shake = 0.15; if (parkour) s.mom = clamp(s.mom - 6, 0, 100) }
-  }, true)
+  }, !ctrl.current.paused && !s.endAt)
 
   useRaf((dt) => {
     s.time += dt; s.poseT = Math.max(0, s.poseT - dt); s.shake = Math.max(0, s.shake - dt)
@@ -70,7 +71,8 @@ export default function RunnerGame({ game, ai, stats, ctrl, end }) {
   const o0 = front()
   const pose = s.pose
   return (
-    <div className="flex min-h-[520px] flex-col">
+    <div className="relative flex min-h-[520px] flex-col" onClick={() => kb.focus()}>
+      <MobileKeyOverlay inputProps={kb.inputProps} focused={kb.focused} active={!ctrl.current.paused && !s.endAt} />
       <div className="z-10 flex items-center justify-between gap-3 p-3 font-display font-extrabold text-ink-900 sm:p-4">
         {parkour ? <div className="min-w-[150px] flex-1"><div className="text-xs">MOMENTUM</div><div className="h-3 overflow-hidden rounded-full bg-black/25"><div className="h-full rounded-full" style={{ width: s.mom + '%', background: s.mom < 30 ? '#ff4d6d' : 'linear-gradient(90deg,#ff9f4a,#ffd93b)' }} /></div></div> : <div className="text-lg">{Array.from({ length: 3 }).map((_, i) => <span key={i} className={i < s.lives ? 'text-rose-500' : 'opacity-25'}>♥</span>)} <span className="ml-2 text-sm">🪙 {s.coins}</span></div>}
         <div className="text-sm">{parkour ? `${s.cleared}/${GOAL_PARKOUR} obstacles` : `Goal ${GOAL_RUNNER}`} · Score {Math.round(s.score)}</div>

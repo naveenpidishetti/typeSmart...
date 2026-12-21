@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMobileInput } from './useMobileInput'
 
 /**
  * Reusable typing engine (lessons, practice, nature, games, multiplayer).
@@ -48,8 +49,6 @@ export function useTypingEngine({ text, active = true, onComplete, onKey, caseSe
     st.current = fresh(); setWrongFlash(null); setStats(computeStats(st.current)); force(n => n + 1)
   }, [])
 
-  useEffect(() => { reset() }, [text, reset])
-
   const press = useCallback((ch) => {
     const s = st.current, t = textRef.current
     if (!t || s.done || ch.length !== 1) return
@@ -90,24 +89,26 @@ export function useTypingEngine({ text, active = true, onComplete, onKey, caseSe
     return () => clearInterval(id)
   }, [])
 
-  // Global keyboard capture
+  const mobile = useMobileInput({ active, onChar: press })
+
   useEffect(() => {
-    if (!active) return
-    const onKeyDown = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return
-      const tag = e.target?.tagName
-      if ((tag === 'INPUT' || tag === 'TEXTAREA') && !e.target.dataset.typing) return
-      if (e.key.length === 1) { e.preventDefault(); press(e.key) }
-      else if (e.key === 'Backspace' || e.key === 'Tab') e.preventDefault()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [active, press])
+    reset()
+    mobile.clearBuffer()
+  }, [text, reset, mobile.clearBuffer]) // eslint-disable-line
+
+  const resetAll = useCallback(() => {
+    reset()
+    mobile.clearBuffer()
+  }, [reset, mobile.clearBuffer])
 
   const s = st.current
   return {
     pos: s.pos, done: s.done, started: !!s.startedAt, wrong: wrongFlash,
-    erroredAt: s.errAt, stats, press, reset, current: text?.[s.pos],
+    erroredAt: s.errAt, stats, press, reset: resetAll, current: text?.[s.pos],
     getStats: () => computeStats(st.current),
+    active,
+    inputProps: mobile.inputProps,
+    focused: mobile.focused,
+    focus: mobile.focus,
   }
 }

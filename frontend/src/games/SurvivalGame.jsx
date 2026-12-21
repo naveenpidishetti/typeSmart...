@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { useRaf, useKeys, clamp, rand } from './hooks'
+import { MobileKeyOverlay } from '../components/TypingArea'
 import { sfx } from '../lib/sound'
 import { gameWord, makeWords } from '../lib/texts'
 import { Fighter, Ship, Zombie, Shadow } from './art'
@@ -52,7 +53,7 @@ export default function SurvivalGame({ game, ai, stats, ctrl, end }) {
     s.target = null
   }
 
-  useKeys((raw) => {
+  const kb = useKeys((raw) => {
     if (ctrl.current.paused || s.endAt || s.trans > 0) return
     const ch = raw.toLowerCase()
     let t = s.target && s.target.alive ? s.target : null
@@ -68,7 +69,7 @@ export default function SurvivalGame({ game, ai, stats, ctrl, end }) {
       stats.bad(); sfx.error(); s.combo = 0; s.shake = 0.18
       if (id === 'zombie') { s.pushT = 0.25; s.enemies.forEach(e => { e.x -= 22 }) }
     }
-  }, true)
+  }, !ctrl.current.paused && !s.endAt)
   const px = id === 'zombie' ? 140 : 450, py = id === 'space' ? 380 : 380
   const dist = (e) => id === 'space' ? 420 - e.y : Math.abs(e.x - px)
 
@@ -104,7 +105,8 @@ export default function SurvivalGame({ game, ai, stats, ctrl, end }) {
   const shake = s.shake > 0 ? { transform: `translate(${rand(-4, 4)}px,${rand(-3, 3)}px)` } : undefined
   const tgt = s.target
   return (
-    <div className="flex min-h-[520px] flex-col">
+    <div className="relative flex min-h-[520px] flex-col" onClick={() => kb.focus()}>
+      <MobileKeyOverlay inputProps={kb.inputProps} focused={kb.focused} active={!ctrl.current.paused && !s.endAt} />
       <div className="z-10 flex items-center justify-between p-3 font-display font-extrabold text-white drop-shadow sm:p-4">
         <div className="text-lg">{Array.from({ length: 5 }).map((_, i) => <span key={i} className={i < s.lives ? 'text-rose-400' : 'text-white/25'}>♥</span>)}</div>
         <div className="text-sm">Wave {s.wave}/{WAVES} · Score {s.score}{s.combo > 2 ? ` · x${s.combo}` : ''}</div>

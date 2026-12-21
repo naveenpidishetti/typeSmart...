@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useMobileInput } from '../lib/useMobileInput'
 
 /** Fixed game loop. `ctrl.current` = { paused, ended }. The callback mutates refs; we re-render ~40fps. */
 export function useRaf(cb, ctrl) {
@@ -19,19 +20,9 @@ export function useRaf(cb, ctrl) {
   }, [ctrl])
 }
 
-/** Single-character keyboard capture (ignores shortcuts). */
+/** Single-character keyboard capture (desktop + mobile virtual keypad). */
 export function useKeys(handler, active = true) {
-  const ref = useRef(handler); ref.current = handler
-  useEffect(() => {
-    if (!active) return
-    const on = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return
-      if (e.key.length === 1) { e.preventDefault(); ref.current(e.key) }
-      else if (e.key === 'Backspace' || e.key === 'Tab') e.preventDefault()
-    }
-    window.addEventListener('keydown', on)
-    return () => window.removeEventListener('keydown', on)
-  }, [active])
+  return useMobileInput({ active, onChar: handler })
 }
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v))

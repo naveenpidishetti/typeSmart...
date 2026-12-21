@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { useRaf, useKeys, clamp, rand } from './hooks'
+import { MobileKeyOverlay } from '../components/TypingArea'
 import { sfx } from '../lib/sound'
 import { GAME_WORDS, pick } from '../lib/texts'
 import { Runner } from './art'
@@ -12,7 +13,7 @@ export default function HoopsGame({ ai, stats, ctrl, end }) {
   if (!S.current) S.current = { word: newWord(), typed: 0, errs: 0, wStart: null, score: 0, rival: 0, rivalT: 0, streak: 0, best: 0, time: 0, ball: null, fx: [], endAt: null, shake: 0, made: 0, shots: 0, banner: { text: 'Tip-off!', t: 1.1 } }
   const s = S.current
 
-  useKeys((raw) => {
+  const kb = useKeys((raw) => {
     if (ctrl.current.paused || s.endAt) return
     const ch = raw.toLowerCase()
     if (s.wStart === null) s.wStart = s.time
@@ -20,7 +21,7 @@ export default function HoopsGame({ ai, stats, ctrl, end }) {
       s.typed++; stats.ok(); sfx.key()
       if (s.typed >= s.word.length) shoot()
     } else { stats.bad(); sfx.error(); s.errs++; s.shake = 0.12 }
-  }, true)
+  }, !ctrl.current.paused && !s.endAt)
 
   function shoot() {
     const secs = Math.max(0.3, s.time - s.wStart), cps = s.word.length / secs
@@ -51,7 +52,8 @@ export default function HoopsGame({ ai, stats, ctrl, end }) {
   if (b) { const t = b.t; bx = 235 + (700 - 235) * t; by = 288 + (130 - 288) * t - Math.sin(Math.PI * t) * 170 + (b.make ? 0 : (t > 0.85 ? -(t - 0.85) * 160 : 0)); if (!b.make && t > 0.85) bx += (t - 0.85) * 160 }
   else { by = 330 + Math.abs(Math.sin(s.time * 7)) * -50; bx = 250 }
   return (
-    <div className="flex min-h-[520px] flex-col">
+    <div className="relative flex min-h-[520px] flex-col" onClick={() => kb.focus()}>
+      <MobileKeyOverlay inputProps={kb.inputProps} focused={kb.focused} active={!ctrl.current.paused && !s.endAt} />
       <div className="z-10 flex items-center justify-between p-3 font-display font-extrabold text-white drop-shadow sm:p-4"><div className="text-xl">You {s.score}</div><div className="text-sm">⏱ {Math.max(0, Math.ceil(TIME - s.time))}s {s.streak > 1 && <span className="text-sun-300">· 🔥 {s.streak}</span>}</div><div className="text-xl">{s.rival} Rival</div></div>
       <div className="relative flex-1" style={s.shake > 0 ? { transform: `translateX(${rand(-3, 3)}px)` } : undefined}>
         <svg viewBox="0 0 900 420" className="block w-full" preserveAspectRatio="xMidYMax meet">
