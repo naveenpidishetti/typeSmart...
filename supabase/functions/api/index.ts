@@ -7,6 +7,7 @@ import {
   GAME_IDS,
   LESSON_INDEX,
   MAX_CPM,
+  MULTIPLAYER_PASSAGES,
   NATURE_ENVS,
   SEASONS,
   STAGE_INDEX,
@@ -334,8 +335,13 @@ function metrics(correct: number, incorrect: number, secs: number) {
 
 function makeRoomCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const buf = crypto.getRandomValues(new Uint8Array(6));
+  const buf = crypto.getRandomValues(new Uint8Array(5));
   return Array.from(buf, (b) => chars[b % chars.length]).join("");
+}
+
+function pickPassage(): string {
+  const buf = crypto.getRandomValues(new Uint32Array(1));
+  return MULTIPLAYER_PASSAGES[buf[0] % MULTIPLAYER_PASSAGES.length];
 }
 
 async function handleRequest(req: Request): Promise<Response> {
@@ -942,11 +948,13 @@ async function handleRequest(req: Request): Promise<Response> {
   }
 
   if (method === "GET" && path === "/rooms/public/open") {
+    const recentSince = new Date(Date.now() - 30 * 60_000).toISOString();
     const { data: rows } = await sb
       .from("rooms")
       .select("code")
       .eq("is_public", true)
       .eq("status", "waiting")
+      .gte("created_at", recentSince)
       .order("id", { ascending: false })
       .limit(20);
     return json((rows || []).map((r) => ({ code: r.code, players: 1, max_players: 4 })));
@@ -956,39 +964,130 @@ async function handleRequest(req: Request): Promise<Response> {
     const body = await readJson(req);
     const isPublic = Boolean(body.public);
     const code = makeRoomCode();
+    const text = pickPassage();
     const { error } = await sb
       .from("rooms")
-      .insert({ code, host_id: user.id, is_public: isPublic, status: "waiting", text: DAILY_POOL[0] });
+      .insert({ code, host_id: user.id, is_public: isPublic, status: "waiting", text });
     if (error) throw new HttpError(500, "Could not create room");
-    return json({ code }, 201);
+    return json({ code, host_id: user.id, text, public: isPublic, status: "waiting", max_players: 4, min_players: 2 }, 201);
   }
 
   if (method === "POST" && path === "/rooms/quick") {
+    const recentSince = new Date(Date.now() - 30 * 60_000).toISOString();
     const { data: open } = await sb
       .from("rooms")
       .select("code")
       .eq("is_public", true)
       .eq("status", "waiting")
+      .gte("created_at", recentSince)
+      .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
     if (open) return json({ code: open.code, created: false });
     const code = makeRoomCode();
-    await sb
+    const text = pickPassage();
+    const { error } = await sb
       .from("rooms")
-      .insert({ code, host_id: user.id, is_public: true, status: "waiting", text: DAILY_POOL[0] });
+      .insert({ code, host_id: user.id, is_public: true, status: "waiting", text });
+    if (error) throw new HttpError(500, "Could not create room");
     return json({ code, created: true });
+  }
+
+  if (method === "POST" && path.startsWith("/rooms/") && path.endsWith("/status")) {
+    const code = path.slice("/rooms/".length, -"/status".length).toUpperCase();
+    const body = await readJson(req);
+    const status = String(body.status ?? "");
+    if (!["waiting", "playing", "done", "closed"].includes(status)) {
+      throw new HttpError(422, "Invalid room status");
+    }
+    const { data: room } = await sb.from("rooms").select("*").eq("code", code).maybeSingle();
+    if (!room) throw new HttpError(404, "Room not found");
+    const patch: Record<string, unknown> = { status };
+    if (body.rematch) {
+      if (room.host_id !== user.id) throw new HttpError(403, "Only host can start rematch");
+      patch.text = pickPassage();
+    }
+    const { data: updated, error } = await sb
+      .from("rooms")
+      .update(patch)
+      .eq("id", room.id)
+      .select("code, status, text, host_id, is_public")
+      .single();
+    if (error || !updated) throw new HttpError(500, "Could not update room");
+    return json(updated);
+  }
+
+  if (method === "POST" && path.startsWith("/rooms/") && path.endsWith("/finish")) {
+    const code = path.slice("/rooms/".length, -"/finish".length).toUpperCase();
+    const body = await readJson(req);
+    const { data: room } = await sb.from("rooms").select("*").eq("code", code).maybeSingle();
+    if (!room) throw new HttpError(404, "Room not found");
+
+    const correct = Number(body.correct_chars ?? -1);
+    const incorrect = Number(body.incorrect_chars ?? -1);
+    const durationSec = Number(body.duration_sec ?? 0);
+    const placement = Number(body.placement ?? 1);
+    const totalPlayers = Number(body.total_players ?? 1);
+    const finished = Boolean(body.finished);
+
+    if (!Number.isInteger(correct) || correct < 0 || correct > 20000) throw new HttpError(422, "Invalid correct_chars");
+    if (!Number.isInteger(incorrect) || incorrect < 0 || incorrect > 20000) throw new HttpError(422, "Invalid incorrect_chars");
+    if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 3600) throw new HttpError(422, "Invalid duration_sec");
+    if (!Number.isInteger(placement) || placement < 1 || placement > 8) throw new HttpError(422, "Invalid placement");
+
+    const m = metrics(correct, incorrect, durationSec);
+    if (m.cpm > MAX_CPM) throw new HttpError(422, "Result rejected: typing speed is not plausible");
+
+    let xp = 0;
+    if (correct >= 20 && totalPlayers >= 2) {
+      const placeBonus: Record<number, number> = { 1: 40, 2: 25, 3: 15 };
+      const base = finished ? (placeBonus[placement] ?? 8) : 5;
+      xp = sessionXp(m.wpm, m.accuracy, correct, base);
+    }
+
+    await Promise.all([
+      sb.from("match_results").insert({
+        room_id: room.id,
+        user_id: user.id,
+        placement,
+        wpm: m.wpm,
+        accuracy: m.accuracy,
+        xp_earned: xp,
+      }),
+      sb.from("typing_results").insert({
+        user_id: user.id,
+        mode: "practice",
+        ref: "multiplayer",
+        wpm: m.wpm,
+        cpm: m.cpm,
+        accuracy: m.accuracy,
+        correct_chars: correct,
+        incorrect_chars: incorrect,
+        duration_sec: durationSec,
+        consistency: 0,
+        xp_earned: xp,
+      }),
+    ]);
+
+    const award = await awardAndCheck(sb, user.id, profile, xp);
+    return json({ wpm: m.wpm, accuracy: m.accuracy, xp, award });
   }
 
   if (method === "GET" && path.startsWith("/rooms/")) {
     const code = path.slice("/rooms/".length).toUpperCase();
     const { data: room } = await sb.from("rooms").select("*").eq("code", code).maybeSingle();
-    if (!room) throw new HttpError(404, "Room not found or already closed");
+    if (!room || room.status === "closed") {
+      throw new HttpError(404, "Room not found or already closed");
+    }
     return json({
       code: room.code,
       status: room.status,
       players: 1,
       max_players: 4,
+      min_players: 2,
       public: room.is_public,
+      host_id: room.host_id,
+      text: room.text || pickPassage(),
     });
   }
 

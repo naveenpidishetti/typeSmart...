@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Swords, Users, Link2, Shuffle, Copy, Crown, Play, RotateCcw, Bot, Wifi, LogOut, Loader2 } from 'lucide-react'
-import { api, getToken, wsUrl } from '../lib/api'
+import { api, getToken, useRealtimeMultiplayer, wsUrl } from '../lib/api'
+import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { sfx } from '../lib/sound'
 import { useTypingEngine } from '../lib/useTypingEngine'
@@ -71,33 +72,302 @@ function OfflineRace() {
   )
 }
 
-/* ───────────── Online: live room ───────────── */
+/* ───────────── Online: live room (WebSocket locally, Supabase Realtime in production) ───────────── */
 function Room({ code, onLeave }) {
   const { me, refresh, setReward } = useAuth()
   const [state, setState] = useState(null); const [err, setErr] = useState(''); const [text, setText] = useState(''); const [count, setCount] = useState(null)
   const [results, setResults] = useState(null); const [conn, setConn] = useState('connecting'); const [copied, setCopied] = useState('')
-  const ws = useRef(null); const counts = useRef({ c: 0, e: 0 }); const lastSend = useRef(0)
+  const ws = useRef(null); const counts = useRef({ c: 0, e: 0 }); const lastSend = useRef(0); const sendRef = useRef(() => {})
 
   useEffect(() => {
-    const sock = new WebSocket(wsUrl(`/ws/rooms/${code}?token=${encodeURIComponent(getToken() || '')}`)); ws.current = sock
-    sock.onopen = () => setConn('open')
-    sock.onclose = (e) => { setConn('closed'); if (e.code >= 4400) setErr(prev => prev || 'Could not join this room.') }
-    sock.onmessage = (ev) => {
-      const m = JSON.parse(ev.data)
-      if (m.type === 'state') { setState(m); if (m.status === 'waiting') { setResults(null); setText(''); setCount(null) } }
-      else if (m.type === 'countdown') { setCount(m.n); sfx.click() }
-      else if (m.type === 'start') { counts.current = { c: 0, e: 0 }; setResults(null); setCount(null); setText(m.text); sfx.big() }
-      else if (m.type === 'results') {
-        setResults(m); const mine = m.players.find(p => p.id === me.id)
-        refresh().then(d => { if (mine?.award && (mine.award.leveled_up || mine.award.new_achievements?.length)) setReward({ xp_earned: mine.xp, leveled_up: mine.award.leveled_up, new_level: mine.award.new_level, level: d.level, new_achievements: mine.award.new_achievements }) }).catch(() => {})
-        mine?.place === 1 ? sfx.win() : sfx.lose()
-      } else if (m.type === 'error') setErr(m.message)
+    if (!useRealtimeMultiplayer) {
+      const sock = new WebSocket(wsUrl(`/ws/rooms/${code}?token=${encodeURIComponent(getToken() || '')}`)); ws.current = sock
+      sock.onopen = () => setConn('open')
+      sock.onclose = (e) => { setConn('closed'); if (e.code >= 4400) setErr(prev => prev || 'Could not join this room.') }
+      sock.onmessage = (ev) => {
+        const m = JSON.parse(ev.data)
+        if (m.type === 'state') { setState(m); if (m.status === 'waiting') { setResults(null); setText(''); setCount(null) } }
+        else if (m.type === 'countdown') { setCount(m.n); sfx.click() }
+        else if (m.type === 'start') { counts.current = { c: 0, e: 0 }; setResults(null); setCount(null); setText(m.text); sfx.big() }
+        else if (m.type === 'results') {
+          setResults(m); const mine = m.players.find(p => p.id === me.id)
+          refresh().then(d => { if (mine?.award && (mine.award.leveled_up || mine.award.new_achievements?.length)) setReward({ xp_earned: mine.xp, leveled_up: mine.award.leveled_up, new_level: mine.award.new_level, level: d.level, new_achievements: mine.award.new_achievements }) }).catch(() => {})
+          mine?.place === 1 ? sfx.win() : sfx.lose()
+        } else if (m.type === 'error') setErr(m.message)
+      }
+      sendRef.current = (o) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify(o))
+      const ping = setInterval(() => sock.readyState === 1 && sock.send('{"type":"ping"}'), 20000)
+      return () => { clearInterval(ping); sock.onclose = null; sock.close() }
     }
-    const ping = setInterval(() => sock.readyState === 1 && sock.send('{"type":"ping"}'), 20000)
-    return () => { clearInterval(ping); sock.onclose = null; sock.close() }
+
+    let cancelled = false
+    let channel = null
+    const timers = new Set()
+    const playersMap = new Map()
+    const race = { status: 'waiting', hostId: me.id, text: '', startTs: 0, finalized: false, maxPlayers: 4, minPlayers: 2, isPublic: false }
+    let latestPresentCount = 1
+
+    const addTimer = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn() }, ms); timers.add(id); return id }
+    const clearTimers = () => { timers.forEach(clearTimeout); timers.clear() }
+
+    const syncSnapshot = () => {
+      const textLen = race.text ? race.text.length : 1
+      const list = Array.from(playersMap.values()).map(p => ({
+        ...p,
+        host: p.id === race.hostId,
+        progress: race.status === 'waiting' ? 0 : Math.min(1, (p.correct || 0) / textLen),
+      }))
+      setState({
+        type: 'state', code, status: race.status, public: race.isPublic,
+        host_id: race.hostId, max_players: race.maxPlayers, min_players: race.minPlayers,
+        players: list, text_length: textLen,
+      })
+    }
+
+    const finalizeRace = () => {
+      if (race.finalized || race.status !== 'playing') return
+      race.finalized = true
+      clearTimers()
+      const ps = Array.from(playersMap.values())
+      const finished = ps.filter(p => p.finished).sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0) || a.id - b.id)
+      const rest = ps.filter(p => !p.finished).sort((a, b) => (b.correct || 0) - (a.correct || 0) || a.id - b.id)
+      const rankings = [...finished, ...rest].map((p, idx) => ({
+        id: p.id, name: p.name, avatar: p.avatar, place: idx + 1,
+        wpm: p.wpm || 0, accuracy: p.accuracy ?? 100, finished: !!p.finished,
+        correct: p.correct || 0, errors: p.errors || 0,
+        durationSec: Math.max(1, p.finishedAt || ((Date.now() - race.startTs) / 1000)),
+      }))
+      channel?.send({ type: 'broadcast', event: 'race_over', payload: { rankings } })
+    }
+
+    const init = async () => {
+      try {
+        const info = await api('/rooms/' + code)
+        if (cancelled) return
+        race.hostId = info.host_id ?? me.id
+        race.text = info.text || ''
+        race.maxPlayers = info.max_players || 4
+        race.minPlayers = info.min_players || 2
+        race.isPublic = !!info.public
+        if (info.status === 'playing' || info.status === 'done') {
+          setErr('This room has already started or finished.'); setConn('closed'); return
+        }
+
+        channel = supabase.channel(`typesmart:room:${code}`, {
+          config: { broadcast: { self: true }, presence: { key: String(me.id) } },
+        })
+
+        channel.on('presence', { event: 'sync' }, () => {
+          if (cancelled) return
+          const ps = channel.presenceState()
+          const present = []
+          for (const entries of Object.values(ps)) {
+            if (Array.isArray(entries) && entries.length) present.push(entries[entries.length - 1])
+          }
+          present.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0))
+          latestPresentCount = present.length
+          const presentIds = new Set(present.map(p => p.id))
+
+          if (race.status === 'waiting') {
+            for (const key of Array.from(playersMap.keys())) {
+              if (!presentIds.has(key)) playersMap.delete(key)
+            }
+          } else {
+            for (const p of playersMap.values()) p.connected = presentIds.has(p.id)
+          }
+          for (const p of present) {
+            const cur = playersMap.get(p.id)
+            if (cur) { cur.connected = true; cur.name = p.name; cur.avatar = p.avatar }
+            else playersMap.set(p.id, {
+              id: p.id, name: p.name, avatar: p.avatar, joinedAt: p.joinedAt || Date.now(),
+              connected: true, correct: 0, errors: 0, wpm: 0, accuracy: 100, finished: false, finishedAt: null, place: null, xp: 0,
+            })
+          }
+          if (present.length && !presentIds.has(race.hostId)) race.hostId = present[0].id
+          syncSnapshot()
+
+          if (race.status === 'playing' && race.hostId === me.id) {
+            const allDone = Array.from(playersMap.values()).every(p => p.finished || !p.connected)
+            if (allDone) finalizeRace()
+          }
+        })
+
+        channel.on('broadcast', { event: 'countdown_start' }, ({ payload }) => {
+          if (cancelled) return
+          race.status = 'countdown'; race.finalized = false
+          if (payload?.text) race.text = payload.text
+          if (payload?.hostId) race.hostId = payload.hostId
+          for (const p of playersMap.values()) {
+            Object.assign(p, { correct: 0, errors: 0, wpm: 0, accuracy: 100, finished: false, finishedAt: null, place: null, xp: 0 })
+          }
+          setResults(null); setText(''); setCount(3); syncSnapshot()
+        })
+
+        channel.on('broadcast', { event: 'countdown' }, ({ payload }) => {
+          if (cancelled) return
+          setCount(payload.n); sfx.click()
+        })
+
+        channel.on('broadcast', { event: 'race_start' }, ({ payload }) => {
+          if (cancelled) return
+          race.status = 'playing'; race.startTs = Date.now(); race.text = payload.text; race.finalized = false
+          counts.current = { c: 0, e: 0 }
+          setResults(null); setCount(null); setText(payload.text); sfx.big(); syncSnapshot()
+        })
+
+        channel.on('broadcast', { event: 'progress' }, ({ payload }) => {
+          if (cancelled || !payload) return
+          const p = playersMap.get(payload.id)
+          if (p) {
+            p.correct = Math.max(p.correct || 0, payload.correct || 0)
+            p.errors = Math.max(p.errors || 0, payload.errors || 0)
+            p.wpm = payload.wpm ?? p.wpm
+            p.accuracy = payload.accuracy ?? p.accuracy
+            syncSnapshot()
+          }
+        })
+
+        channel.on('broadcast', { event: 'player_finished' }, ({ payload }) => {
+          if (cancelled || !payload) return
+          const p = playersMap.get(payload.id)
+          if (p && !p.finished) {
+            p.correct = payload.correct ?? p.correct
+            p.errors = payload.errors ?? p.errors
+            p.wpm = payload.wpm ?? p.wpm
+            p.accuracy = payload.accuracy ?? p.accuracy
+            p.finished = true
+            p.finishedAt = payload.finishedAt ?? ((Date.now() - race.startTs) / 1000)
+            const doneCount = Array.from(playersMap.values()).filter(x => x.finished).length
+            p.place = doneCount
+            syncSnapshot()
+          }
+          if (race.hostId === me.id) {
+            const allDone = Array.from(playersMap.values()).every(x => x.finished || !x.connected)
+            if (allDone) finalizeRace()
+          }
+        })
+
+        channel.on('broadcast', { event: 'race_over' }, async ({ payload }) => {
+          if (cancelled || !payload?.rankings) return
+          race.status = 'done'; race.finalized = true; clearTimers()
+          const rankings = payload.rankings.map(r => {
+            const p = playersMap.get(r.id)
+            if (p) Object.assign(p, { place: r.place, wpm: r.wpm, accuracy: r.accuracy, finished: r.finished })
+            return { ...r, xp: p?.xp || 0 }
+          })
+          setResults({ type: 'results', players: rankings })
+          syncSnapshot()
+
+          const mine = rankings.find(r => r.id === me.id)
+          if (mine) {
+            mine.place === 1 ? sfx.win() : sfx.lose()
+            try {
+              const saved = await api(`/rooms/${code}/finish`, {
+                method: 'POST',
+                body: {
+                  correct_chars: mine.correct, incorrect_chars: mine.errors,
+                  duration_sec: mine.durationSec, placement: mine.place,
+                  total_players: rankings.length, finished: mine.finished,
+                },
+              })
+              if (cancelled) return
+              channel?.send({ type: 'broadcast', event: 'player_xp', payload: { id: me.id, xp: saved.xp } })
+              refresh().then(d => {
+                if (saved.award && (saved.award.leveled_up || saved.award.new_achievements?.length)) {
+                  setReward({ xp_earned: saved.xp, leveled_up: saved.award.leveled_up, new_level: saved.award.new_level, level: d.level, new_achievements: saved.award.new_achievements })
+                }
+              }).catch(() => {})
+            } catch {}
+          }
+          if (race.hostId === me.id) {
+            api(`/rooms/${code}/status`, { method: 'POST', body: { status: 'done' } }).catch(() => {})
+          }
+        })
+
+        channel.on('broadcast', { event: 'player_xp' }, ({ payload }) => {
+          if (cancelled || !payload) return
+          const p = playersMap.get(payload.id)
+          if (p) p.xp = payload.xp || 0
+          setResults(prev => prev ? { ...prev, players: prev.players.map(x => x.id === payload.id ? { ...x, xp: payload.xp || 0 } : x) } : prev)
+        })
+
+        channel.on('broadcast', { event: 'rematch' }, ({ payload }) => {
+          if (cancelled) return
+          clearTimers()
+          race.status = 'waiting'; race.finalized = false; race.startTs = 0
+          if (payload?.text) race.text = payload.text
+          for (const [key, p] of Array.from(playersMap.entries())) {
+            if (!p.connected) playersMap.delete(key)
+            else Object.assign(p, { correct: 0, errors: 0, wpm: 0, accuracy: 100, finished: false, finishedAt: null, place: null, xp: 0 })
+          }
+          setResults(null); setText(''); setCount(null); syncSnapshot()
+        })
+
+        channel.subscribe(async (status) => {
+          if (cancelled) return
+          if (status === 'SUBSCRIBED') {
+            setConn('open')
+            await channel.track({ id: me.id, name: me.username, avatar: me.avatar, joinedAt: Date.now() })
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            setConn('closed'); setErr('Could not connect to multiplayer room.')
+          } else if (status === 'CLOSED') {
+            setConn('closed')
+          }
+        })
+
+        sendRef.current = async (o) => {
+          if (!channel) return
+          if (o.type === 'start' && race.hostId === me.id && race.status === 'waiting') {
+            const connectedCount = Array.from(playersMap.values()).filter(p => p.connected).length
+            if (connectedCount < race.minPlayers) { setErr('Need at least 2 players to start'); return }
+            api(`/rooms/${code}/status`, { method: 'POST', body: { status: 'playing' } }).catch(() => {})
+            await channel.send({ type: 'broadcast', event: 'countdown_start', payload: { text: race.text, hostId: race.hostId } })
+            await channel.send({ type: 'broadcast', event: 'countdown', payload: { n: 3 } })
+            addTimer(() => channel.send({ type: 'broadcast', event: 'countdown', payload: { n: 2 } }), 1000)
+            addTimer(() => channel.send({ type: 'broadcast', event: 'countdown', payload: { n: 1 } }), 2000)
+            addTimer(() => {
+              channel.send({ type: 'broadcast', event: 'race_start', payload: { text: race.text } })
+              addTimer(() => finalizeRace(), 180000)
+            }, 3000)
+          } else if (o.type === 'progress' && race.status === 'playing') {
+            const sec = Math.max(0.1, (Date.now() - race.startTs) / 1000)
+            const c = o.correct || 0, e = o.errors || 0, tot = c + e
+            const wpm = Math.round(((c / 5) / (sec / 60)) * 10) / 10
+            const accuracy = tot ? Math.round((100 * c / tot) * 10) / 10 : 100
+            channel.send({ type: 'broadcast', event: 'progress', payload: { id: me.id, correct: c, errors: e, wpm, accuracy } })
+          } else if (o.type === 'finish' && race.status === 'playing') {
+            const sec = Math.max(0.5, (Date.now() - race.startTs) / 1000)
+            const c = counts.current.c, e = counts.current.e, tot = c + e
+            const wpm = Math.round(((c / 5) / (sec / 60)) * 10) / 10
+            const accuracy = tot ? Math.round((100 * c / tot) * 10) / 10 : 100
+            channel.send({ type: 'broadcast', event: 'player_finished', payload: { id: me.id, correct: c, errors: e, wpm, accuracy, finishedAt: sec } })
+          } else if (o.type === 'rematch' && race.hostId === me.id && race.status === 'done') {
+            try {
+              const updated = await api(`/rooms/${code}/status`, { method: 'POST', body: { status: 'waiting', rematch: true } })
+              await channel.send({ type: 'broadcast', event: 'rematch', payload: { text: updated.text } })
+            } catch (e) { setErr(e.message) }
+          }
+        }
+      } catch (e) {
+        if (!cancelled) { setErr(e.message || 'Could not join this room.'); setConn('closed') }
+      }
+    }
+
+    init()
+    return () => {
+      cancelled = true
+      clearTimers()
+      if (latestPresentCount <= 1 && race.status === 'waiting') {
+        api(`/rooms/${code}/status`, { method: 'POST', body: { status: 'closed' } }).catch(() => {})
+      }
+      if (channel) {
+        channel.untrack().catch(() => {})
+        supabase.removeChannel(channel)
+      }
+    }
   }, [code]) // eslint-disable-line
 
-  const send = (o) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify(o))
+  const send = (o) => sendRef.current(o)
   const playing = state?.status === 'playing' && !!text
   const onKey = useCallback(({ ok }) => {
     ok ? (counts.current.c++, sfx.key()) : (counts.current.e++, sfx.error())

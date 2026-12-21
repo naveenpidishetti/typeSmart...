@@ -56,6 +56,14 @@ export const DAILY_POOL = [
   "Snow fell softly on the village rooftops as lanterns glowed warm against the evening sky.",
 ];
 
+export const MULTIPLAYER_PASSAGES = [
+  "The river bends around the old stone bridge, and the evening lanterns flicker on one by one as the village settles into a quiet and peaceful night.",
+  "Every champion was once a beginner who refused to give up, so keep practicing a little each day and trust that your fingers will remember the way.",
+  "Snowflakes drifted down over the rooftops while warm light spilled from the windows, and the whole valley felt calm, bright, and wonderfully still.",
+  "Under a canopy of pink blossoms, two friends compared their favorite stories and promised to meet again when the next spring arrived.",
+  "Accuracy builds confidence, confidence builds speed, and speed built on accuracy is the kind that lasts through every long and difficult passage.",
+];
+
 export interface LessonDef {
   id: string;
   stage: number;

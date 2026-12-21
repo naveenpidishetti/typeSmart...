@@ -1,6 +1,7 @@
 const KEY = 'typesmart_token'
 const SUPABASE_API_URL = 'https://erhbuxfffklwqdbulnvj.supabase.co/functions/v1/api'
 const isLocalHost = typeof location !== 'undefined' && ['localhost', '127.0.0.1'].includes(location.hostname)
+export const useRealtimeMultiplayer = !import.meta.env.VITE_WS_URL && !(import.meta.env.DEV || isLocalHost)
 const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.DEV || isLocalHost ? '/api' : SUPABASE_API_URL)).replace(/\/+$/, '')
 
 export const getToken = () => localStorage.getItem(KEY) || sessionStorage.getItem(KEY)
